@@ -1,6 +1,9 @@
 ,MAE,RMSE,R2,MAE vs baseline (%)
 Random forest (tuned),1.553,2.149,0.84,-12.982
+Neural network (MLP),1.557,2.109,0.846,-12.775
 "Linear regression (forward selection, 15 features)",1.607,2.191,0.834,-10.006
 PCA + linear regression (22 components),1.607,2.179,0.836,-10.001
+Ridge,1.608,2.179,0.836,-9.948
 Linear regression (all 25 features),1.608,2.179,0.836,-9.936
+Lasso,1.612,2.201,0.833,-9.692
 Persistence baseline,1.785,2.467,0.79,0.0
