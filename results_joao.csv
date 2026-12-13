@@ -1,0 +1,4 @@
+,MAE,RMSE,R2
+Lasso,1.338,1.843,0.837
+Ridge,1.343,1.843,0.837
+Neural network (MLP),1.344,1.841,0.837
