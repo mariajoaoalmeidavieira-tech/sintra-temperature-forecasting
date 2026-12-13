@@ -1,0 +1,240 @@
+% =====================================================================
+%  Final report - Temperature Forecasting in Sintra (Group 23)
+%  Sections written by Maria. Places for João's content are marked with
+%  "% >>> JOÃO" comments. Figures go in a folder called "figures".
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\captionsetup{font=small, labelfont=bf}
+\setlist{nosep, leftmargin=1.5em}
+
+\title{Next-Day Maximum Temperature Forecasting in Sintra\\ with Machine Learning}
+\author{Group 23 -- Maria Vieira, João [Surname]\\
+\small Intelligent Automation 2026/27, MEMec, Instituto Superior Técnico}
+\date{16 December 2026}
+
+\begin{document}
+\maketitle
+
+\noindent\textbf{GitHub repository:}
+\url{https://github.com/mariajoaoalmeidavieira-tech/sintra-temperature-forecasting}
+
+% >>> JOÃO / SHARED: Abstract and 1. Introduction (motivation, goal, structure of the report)
+
+% =====================================================================
+\section{Data and preprocessing}
+% =====================================================================
+
+\paragraph{Data collection.}
+Daily weather data for Sintra (38.80$^\circ$\,N, 9.38$^\circ$\,W) were downloaded with the Open-Meteo
+Historical Weather API for 1 January 2012 to 31 December 2025, giving 5{,}114 days. Eight variables were
+retrieved: maximum, minimum and mean air temperature, mean relative humidity, mean sea-level pressure,
+maximum wind speed, dominant wind direction and total precipitation. Open-Meteo provides reanalysis data
+for a grid cell, not measurements from a weather station, which is a limitation discussed in
+Section~\ref{sec:discussion}. Figure~\ref{fig:series} shows the target variable: a clear annual cycle with
+maximum temperatures between about 8 and 40\,$^\circ$C, and visibly larger day-to-day variability from
+about 2017 onwards.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_series.png}
+  \caption{Daily maximum temperature in Sintra, 2012--2025. The shaded area is the test year.}
+  \label{fig:series}
+\end{figure}
+
+\paragraph{Cleaning.}
+The series was checked for missing days, impossible values (e.g.\ humidity above 100\%, negative
+precipitation, minimum above maximum temperature) and outliers. No missing days and no impossible values
+were found. Outliers were detected with a z-score of the maximum temperature computed within each calendar
+month, so that a hot summer day is not flagged only because it is summer. Eleven days had $|z|>4$; they
+correspond to real heat events and were kept, since removing them would hide exactly the situations that
+are hardest to forecast.
+
+\paragraph{Feature engineering.}
+The goal is to predict the maximum temperature of day $t+1$ using only information available at the end of
+day $t$, so every feature is built from day $t$ or earlier (no information leakage). Twenty-five features
+were created:
+\begin{itemize}
+  \item the observations of day $t$ for the seven numeric variables;
+  \item the maximum temperature of the previous six days ($t-1$ to $t-6$), and the humidity, pressure
+        and wind speed of the previous two days;
+  \item the 7-day rolling mean of the maximum temperature and the day-to-day pressure change;
+  \item the wind direction and the day of the year, each encoded as a sine and a cosine, because both
+        are circular (359$^\circ$ is close to 1$^\circ$, and 31 December is close to 1 January).
+\end{itemize}
+After removing the first days (incomplete lags) and the last day (no target), 5{,}107 samples remain.
+
+% =====================================================================
+\section{Methodology}
+% =====================================================================
+
+\subsection{Validation strategy and error metrics}
+Weather data are ordered in time, so the data cannot be shuffled as in ordinary $k$-fold
+cross-validation (CV): a model would then be trained on days after the ones it predicts. The data were
+split chronologically:
+\begin{itemize}
+  \item \textbf{Training set:} 7 January 2012 to 30 December 2024 (4{,}742 days), used for all model choices;
+  \item \textbf{Test set:} 31 December 2024 to 30 December 2025 (365 days), used only once, at the end.
+\end{itemize}
+Within the training set, a time-series cross-validation with an expanding window and 5 folds was used:
+each fold trains on the past and validates on the period immediately after. Standardization (and PCA,
+when used) is part of a pipeline, so it is fitted only on the training part of each fold, following the
+``right way'' of doing cross-validation discussed in class. Models are compared with the mean absolute
+error (MAE), the root mean squared error (RMSE) and $R^2$:
+\begin{equation*}
+  \text{MAE} = \frac{1}{n}\sum_{i=1}^{n}|y_i-\hat y_i|, \qquad
+  \text{RMSE} = \sqrt{\frac{1}{n}\sum_{i=1}^{n}(y_i-\hat y_i)^2}.
+\end{equation*}
+The MAE is the main criterion because it is in $^\circ$C and easy to interpret; the RMSE penalizes large
+errors more. As a reference, every model is compared with a \textbf{persistence baseline}, which predicts
+that tomorrow's maximum temperature equals today's. A model that does not beat it is not useful.
+
+\subsection{Multiple linear regression and forward stepwise selection}
+A multiple linear regression with all 25 standardized features was fitted first. Because many features
+are correlated (for example the temperatures of consecutive days), forward stepwise selection was then
+used to find a smaller set: starting with no features, the feature that most reduces the CV MAE is added
+at each step, giving one model for each size from 1 to 25 features; the size with the lowest CV MAE is
+kept. The order in which features enter is chosen with the whole training set, so the CV error of the
+chosen model is slightly optimistic; the test set remains untouched.
+
+\subsection{Principal components regression}
+As an alternative way of dealing with correlated features, principal component analysis (PCA) was applied
+to the standardized features and a linear regression was fitted on the first $k$ components. The number
+of components $k$ (1 to 25) was chosen by time-series CV.
+
+% >>> JOÃO: 3.4 Ridge and Lasso regression (method, how lambda/alpha was chosen with time-series CV)
+
+\subsection{Random forest}
+A random forest averages many regression trees, each grown on a bootstrap sample of the data; at each
+split only a random share of the features is considered, which makes the trees less correlated. Trees do
+not need standardized inputs. With 200 trees, three hyperparameters were tuned with a grid search
+(\texttt{GridSearchCV}, 12 combinations) using the same time-series folds: the share of features tried at
+each split (\texttt{max\_features} $\in\{1.0, 0.5, 0.33\}$, where 1.0 corresponds to bagging), the maximum
+depth (unlimited or 15) and the minimum number of samples per leaf (1 or 5).
+
+% >>> JOÃO: 3.6 Neural network (MLP architecture, activation, training, how it was tuned)
+
+% =====================================================================
+\section{Results}
+% =====================================================================
+
+\subsection{Feature selection and PCA}
+Figure~\ref{fig:selection}(a) shows the forward selection path. The first feature chosen is today's maximum
+temperature, which alone already beats the persistence baseline (CV MAE 1.426 vs 1.456\,$^\circ$C). It is
+followed by the pressure change, the two seasonal terms and today's pressure. The error decreases quickly
+up to about 10 features, stays almost flat between 10 and 20, and increases again when the last features
+(today's minimum and mean temperature) are added, since they repeat information already in the model.
+The lowest CV MAE (1.325\,$^\circ$C) is reached with 15 features.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_selection_pca.png}
+  \caption{Cross-validation MAE (a) as features are added by forward stepwise selection and (b) as a
+  function of the number of principal components; the dotted line in (b) is the cumulative explained
+  variance. Dashed lines mark the chosen sizes.}
+  \label{fig:selection}
+\end{figure}
+
+Figure~\ref{fig:selection}(b) shows that 13 components already explain 95\% of the variance of the
+features, but the regression only becomes competitive with 20--22 components (best CV MAE 1.340\,$^\circ$C
+with 22). PCA is unsupervised: it keeps the directions in which the features vary most, which are not
+necessarily the most useful for predicting tomorrow's temperature. Some low-variance components carry
+information about the day-to-day change that the target depends on, so reducing the dimension with PCA
+brought no advantage over using all features.
+
+\subsection{Random forest}
+The best combination was \texttt{max\_features}~$=1.0$, unlimited depth and at least 5 samples per leaf,
+with a CV MAE of 1.376\,$^\circ$C. Using all features at each split (bagging) worked better than
+restricting them, and larger leaves helped slightly by smoothing the predictions. The random forest relies
+almost entirely on today's maximum temperature (88\% of the total impurity decrease), with all other
+features contributing 1\% or less each.
+
+\subsection{Cross-validation and test results}
+Table~\ref{tab:results} summarizes all models. In cross-validation, the linear models are slightly better
+than the random forest, and forward selection gives the lowest error. On the test year, every model beats
+the persistence baseline by 10 to 13\%, and the random forest has the lowest error.
+
+\begin{table}[h]
+  \centering
+  \small
+  \caption{Cross-validation (training data, 2012--2024) and test (2025) results. MAE and RMSE in $^\circ$C.}
+  \label{tab:results}
+  \begin{tabular}{lccccc}
+    \toprule
+    & CV & \multicolumn{3}{c}{Test year} & MAE vs \\
+    \cmidrule(lr){3-5}
+    Model & MAE & MAE & RMSE & $R^2$ & baseline \\
+    \midrule
+    Persistence baseline                       & 1.456 & 1.785 & 2.467 & 0.790 & -- \\
+    Linear regression (25 features)            & 1.344 & 1.608 & 2.179 & 0.836 & $-9.9\%$ \\
+    Linear regression (forward, 15 features)   & 1.325 & 1.607 & 2.191 & 0.834 & $-10.0\%$ \\
+    PCA + linear regression (22 components)    & 1.340 & 1.607 & 2.179 & 0.836 & $-10.0\%$ \\
+    Random forest                              & 1.376 & 1.553 & 2.149 & 0.840 & $-13.0\%$ \\
+    % >>> JOÃO: add your rows here, e.g.
+    % Ridge ($\alpha=\dots$)                   & ... & ... & ... & ... & ... \\
+    % Lasso ($\alpha=\dots$)                   & ... & ... & ... & ... & ... \\
+    % Neural network (MLP)                     & ... & ... & ... & ... & ... \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Figure~\ref{fig:test}(a) shows that the random forest follows the annual cycle and most day-to-day changes
+of the test year, but underestimates the hottest peaks. The largest error occurred on 28 July 2025, when
+34.1\,$^\circ$C was observed and 23.5\,$^\circ$C was predicted: a sudden heat episode with no sign in the
+previous days. Figure~\ref{fig:test}(b) shows that the error depends strongly on the season: about
+1.0\,$^\circ$C in winter (DJF) and about 2.2\,$^\circ$C in summer (JJA) for both models, with the largest
+gain over the baseline in spring and summer.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_test.png}
+  \caption{(a) Observed and predicted (random forest) next-day maximum temperature in the test year.
+  (b) Test MAE by season for the baseline, the linear regression with forward selection and the random
+  forest (DJF: winter, MAM: spring, JJA: summer, SON: autumn).}
+  \label{fig:test}
+\end{figure}
+
+% =====================================================================
+\section{Discussion}
+\label{sec:discussion}
+% =====================================================================
+\begin{itemize}
+  \item \textbf{Generalization.} All test errors are higher than the CV errors, including the baseline's
+        (1.456 to 1.785\,$^\circ$C, $+23\%$). Since the baseline has no parameters, this cannot be
+        overfitting: 2025 was a more variable year than the average training year, in line with the
+        higher variability seen since 2017 (Figure~\ref{fig:series}). The improvement over the baseline
+        (about 10\% in CV and 10--13\% on the test) is consistent, which shows that the models generalize.
+  \item \textbf{Model ranking.} The order of the models changes between CV and test, but the differences
+        are small (about 0.05\,$^\circ$C in MAE) compared with the change from one year to the next. The
+        fair conclusion is that the linear models and the random forest perform similarly; the random
+        forest may capture some non-linear effects in the warm season, while the linear models are
+        simpler and easier to interpret.
+  \item \textbf{Feature selection and PCA.} Forward selection showed that about 15 features are enough and
+        that today's maximum temperature carries most of the information. PCA did not help, because the
+        directions of largest variance are not the ones most related to the target.
+  \item \textbf{Limitations.} The data are reanalysis values for a grid cell, which smooth local effects of
+        the Serra de Sintra; station data from IPMA would be a useful check. Only one test year was used,
+        so the ranking of close models is uncertain. Heat episodes driven by changes in the large-scale
+        circulation are hard to anticipate from local data of the previous days alone.
+\end{itemize}
+
+% >>> JOÃO / SHARED: 5. Conclusions (main findings, best model, future work)
+
+% >>> SHARED: AI-use disclaimer (mandatory). Example to adapt:
+% \section*{Declaration on the use of AI tools}
+% Claude (Anthropic) was used to help write and debug the Python code of notebooks 01--03 and to draft and
+% revise parts of the text of this report. All results were produced by running the code on our data, and
+% all content was reviewed and is understood by the group members.
+
+% >>> SHARED: References (Open-Meteo API, course slides IA3, IA5, IA6, IA7, scikit-learn)
+
+\end{document}
